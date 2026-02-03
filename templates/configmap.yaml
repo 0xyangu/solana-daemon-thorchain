@@ -1,0 +1,186 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "solana-daemon.fullname" . }}-scripts
+data:
+  probe.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    FILE=/root/.probe_last_slot
+    HOST="127.0.0.1"
+    PORT="${SOLANA_RPC_PORT:-8899}"
+
+    # tiny retry helper for brief "connection refused" windows
+    tcp_connect() {
+      local i
+      for i in 1 2 3 4 5; do
+        exec 3<>"/dev/tcp/${HOST}/${PORT}" && return 0
+        sleep 1
+      done
+      return 1
+    }
+
+    http_get_body_lastline() {
+      local path="$1"
+      tcp_connect || return 1
+      printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$path" "$HOST" >&3
+      local resp body
+      resp="$(cat <&3 | tr -d '\r')"
+      exec 3<&- 3>&-
+      # body = after blank line; then take last non-empty line
+      body="$(printf "%s" "$resp" | awk 'BEGIN{s=0} s{print} /^$/{s=1}')"
+      printf "%s" "$body" | awk 'NF{p=$0} END{print p}'
+    }
+
+    http_post_json_body() {
+      local body_in="$1"
+      tcp_connect || return 1
+      printf 'POST / HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \
+        "$HOST" "${#body_in}" "$body_in" >&3
+      local resp
+      resp="$(cat <&3 | tr -d '\r')"
+      exec 3<&- 3>&-
+      # print only JSON body
+      printf "%s" "$resp" | awk 'BEGIN{s=0} s{print} /^$/{s=1}'
+    }
+
+    # 1) /health can be ok/behind/unknown during warmup; only fail on anything else
+    HEALTH="$(http_get_body_lastline "/health" || true)"
+    case "$HEALTH" in
+      ok|behind|unknown) : ;;
+      *) exit 1 ;;
+    esac
+
+    # 2) getSlot must return a number
+    JSON="$(http_post_json_body '{"jsonrpc":"2.0","id":1,"method":"getSlot"}' || true)"
+    CURRENT="$(printf "%s" "$JSON" | tr -d '\n' | grep -Eo '"result":[0-9]+' | head -n1 | cut -d: -f2 || true)"
+
+    [ -n "$CURRENT" ] || exit 1
+    echo "$CURRENT" > "$FILE"
+    exit 0
+
+  init.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    LEDGER="${SOLANA_LEDGER_PATH:-/solana/ledger}"
+    ACCOUNTS="${SOLANA_ACCOUNTS_PATH:-/solana/accounts}"
+
+    mkdir -p "$LEDGER" "$ACCOUNTS"
+
+    if [ "${SOLANA_RESET:-false}" = "true" ]; then
+      echo "SOLANA_RESET=true: wiping ledger/accounts..."
+      rm -rf "${LEDGER:?}/"* "${ACCOUNTS:?}/"* || true
+    fi
+
+    echo "init complete"
+
+  validator.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    ID_PATH="${SOLANA_IDENTITY_PATH:-/solana/identity/identity.json}"
+    LEDGER="${SOLANA_LEDGER_PATH:-/solana/ledger}"
+    ACCOUNTS="${SOLANA_ACCOUNTS_PATH:-/solana/accounts}"
+
+    RPC_PORT="${SOLANA_RPC_PORT:-8899}"
+    RPC_BIND="${SOLANA_RPC_BIND:-0.0.0.0}"
+    GOSSIP_PORT="${SOLANA_GOSSIP_PORT:-8001}"
+    DYN_RANGE="${SOLANA_DYNAMIC_PORT_RANGE:-8000-8025}"
+    WAL_MODE="${SOLANA_WAL_RECOVERY_MODE:-skip_any_corrupted_record}"
+
+    ONLY_KNOWN_RPC="${SOLANA_ONLY_KNOWN_RPC:-false}"
+
+    # Snapshot tuning
+    MIN_SNAP_SPEED="${SOLANA_MINIMAL_SNAPSHOT_DOWNLOAD_SPEED:-31457280}"   # default here 30 MiB/s
+    MAX_SNAP_ABORT="${SOLANA_MAX_SNAPSHOT_ABORT:-50}"
+
+    # Performance tuning
+    RPC_THREADS="${SOLANA_RPC_THREADS:-64}"
+
+    if [ ! -f "$ID_PATH" ]; then
+      echo "Missing identity keypair at $ID_PATH"
+      exit 1
+    fi
+
+    # Pick validator binary
+    if command -v agave-validator >/dev/null 2>&1; then
+      VALIDATOR_BIN="agave-validator"
+    elif command -v solana-validator >/dev/null 2>&1; then
+      VALIDATOR_BIN="solana-validator"
+    else
+      echo "ERROR: No validator binary found"
+      exit 127
+    fi
+
+    ARGS=()
+    ARGS+=(--identity "$ID_PATH")
+    ARGS+=(--ledger "$LEDGER")
+    ARGS+=(--accounts "$ACCOUNTS")
+
+    # Genesis pin
+    [ -n "${SOLANA_EXPECTED_GENESIS_HASH:-}" ] && \
+      ARGS+=(--expected-genesis-hash "${SOLANA_EXPECTED_GENESIS_HASH}")
+
+    # Entrypoints
+    if [ -n "${SOLANA_ENTRYPOINTS:-}" ]; then
+      for ep in ${SOLANA_ENTRYPOINTS}; do
+        ARGS+=(--entrypoint "$ep")
+      done
+    fi
+
+    # Known validators
+    if [ -n "${SOLANA_KNOWN_VALIDATORS:-}" ]; then
+      for kv in ${SOLANA_KNOWN_VALIDATORS}; do
+        ARGS+=(--known-validator "$kv")
+      done
+      [ "$ONLY_KNOWN_RPC" = "true" ] && ARGS+=(--only-known-rpc)
+    fi
+
+    # Advertised addresses
+    [ -n "${SOLANA_GOSSIP_HOST:-}" ] && \
+      ARGS+=(--gossip-host "${SOLANA_GOSSIP_HOST}")
+
+    [ -n "${SOLANA_PUBLIC_RPC_ADDRESS:-}" ] && \
+      ARGS+=(--public-rpc-address "${SOLANA_PUBLIC_RPC_ADDRESS}")
+
+    [ -n "${SOLANA_PUBLIC_TPU_ADDRESS:-}" ] && \
+      ARGS+=(--public-tpu-address "${SOLANA_PUBLIC_TPU_ADDRESS}")
+
+    # RPC-only behavior
+    [ "${SOLANA_FULL_RPC_API:-true}" = "true" ] && ARGS+=(--full-rpc-api)
+    [ "${SOLANA_NO_VOTING:-true}" = "true" ] && ARGS+=(--no-voting)
+    [ "${SOLANA_LIMIT_LEDGER_SIZE:-true}" = "true" ] && ARGS+=(--limit-ledger-size)
+
+    # Private RPC ONLY if not advertising
+    if [ -z "${SOLANA_PUBLIC_RPC_ADDRESS:-}" ] && \
+       [ "${SOLANA_PRIVATE_RPC:-true}" = "true" ]; then
+      ARGS+=(--private-rpc)
+    fi
+
+    # Ports
+    ARGS+=(--rpc-port "$RPC_PORT")
+    ARGS+=(--rpc-bind-address "$RPC_BIND")
+    ARGS+=(--gossip-port "$GOSSIP_PORT")
+    ARGS+=(--dynamic-port-range "$DYN_RANGE")
+
+    # WAL
+    ARGS+=(--wal-recovery-mode "$WAL_MODE")
+
+    # PERFORMANCE CRITICAL FLAGS
+    ARGS+=(--disable-accounts-disk-index)
+    ARGS+=(--rpc-threads "$RPC_THREADS")
+
+    # SNAPSHOT BEHAVIOR (FIXED)
+    ARGS+=(--minimal-snapshot-download-speed "$MIN_SNAP_SPEED")
+    ARGS+=(--maximum-snapshot-download-abort "$MAX_SNAP_ABORT")
+
+    # Environment constraints
+    ARGS+=(--no-os-network-limits-test)
+    ARGS+=(--no-port-check)
+
+    ARGS+=(--log -)
+
+    echo "Launching: $VALIDATOR_BIN ${ARGS[*]}"
+    exec "$VALIDATOR_BIN" "${ARGS[@]}"

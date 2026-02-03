@@ -1,0 +1,13 @@
+{{- if .Values.accountsPersistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ template "solana-daemon.fullname" . }}-accounts
+spec:
+  accessModes:
+    - {{ .Values.accountsPersistence.accessMode | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.accountsPersistence.size | quote }}
+  storageClassName: {{ .Values.accountsPersistence.storageClass | quote }}
+{{- end }}

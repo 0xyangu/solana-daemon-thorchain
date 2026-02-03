@@ -1,0 +1,173 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "solana-daemon.fullname" . }}
+  labels:
+    {{- include "solana-daemon.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "solana-daemon.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "solana-daemon.selectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      serviceAccountName: default
+    {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+
+      {{- if .Values.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+
+      initContainers:
+      - name: init
+        image: "{{ .Values.image.name }}:{{ .Values.image.tag }}{{- if .Values.image.hash }}@sha256:{{ .Values.image.hash }}{{- end }}"
+        imagePullPolicy: IfNotPresent
+        command:
+          - /scripts/init.sh
+        volumeMounts:
+          - name: scripts
+            mountPath: /scripts
+          - name: data
+            mountPath: /solana
+          - name: accounts
+            mountPath: /solana/accounts
+        env:
+          {{- toYaml .Values.env | nindent 10 }}
+
+      containers:
+      - name: {{ .Chart.Name }}
+        securityContext:
+          {{- toYaml .Values.securityContext | nindent 12 }}
+        image: "{{ .Values.image.name }}:{{ .Values.image.tag }}{{- if .Values.image.hash }}@sha256:{{ .Values.image.hash }}{{- end }}"
+        imagePullPolicy: IfNotPresent
+        command:
+          - /scripts/validator.sh
+        volumeMounts:
+          - name: scripts
+            mountPath: /scripts
+          - name: data
+            mountPath: /solana
+          - name: accounts
+            mountPath: /solana/accounts
+          - name: identity
+            mountPath: /solana/identity
+            readOnly: true
+        env:
+          {{- toYaml .Values.env | nindent 10 }}
+        ports:
+          - name: rpc-http
+            containerPort: {{ .Values.service.port.rpc_http }}
+            protocol: TCP
+          {{- if .Values.service.port.rpc_ws }}
+          - name: rpc-ws
+            containerPort: {{ .Values.service.port.rpc_ws }}
+            protocol: TCP
+          {{- end }}
+          - name: gossip
+            containerPort: {{ .Values.service.port.gossip }}
+            protocol: UDP
+
+        startupProbe:
+          exec:
+            command:
+              - /bin/bash
+              - -lc
+              - |
+                # Startup should ONLY verify the validator process exists.
+                # Do NOT depend on RPC/health/slot movement here.
+                pgrep -a agave-validator >/dev/null || pgrep -a solana-validator >/dev/null
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 720   # 720*5s = 60 minutes max warmup
+
+        livenessProbe:
+          exec:
+            command:
+              - /bin/bash
+              - -lc
+              - |
+                # Liveness should also avoid RPC during heavy replay/snapshot phases.
+                # If the process is gone, restart it.
+                pgrep -a agave-validator >/dev/null || pgrep -a solana-validator >/dev/null
+          initialDelaySeconds: 300
+          periodSeconds: 30
+          timeoutSeconds: 2
+          failureThreshold: 10
+          
+        readinessProbe:
+          exec:
+            command:
+              - /bin/bash
+              - /scripts/probe.sh
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
+
+        resources:
+          {{- toYaml .Values.resources | nindent 12 }}
+
+      volumes:
+      - name: data
+      {{- if and .Values.persistence.enabled (not .Values.persistence.hostPath) }}
+        persistentVolumeClaim:
+          claimName: {{ if .Values.persistence.existingClaim }}{{ .Values.persistence.existingClaim }}{{- else }}{{ template "solana-daemon.fullname" . }}{{- end }}
+      {{- else if and .Values.persistence.enabled .Values.persistence.hostPath }}
+        hostPath:
+          path: {{ .Values.persistence.hostPath }}
+          type: DirectoryOrCreate
+      {{- else }}
+        emptyDir: {}
+      {{- end }}
+
+      - name: accounts
+      {{- if and .Values.accountsPersistence.enabled (not .Values.accountsPersistence.hostPath) }}
+        persistentVolumeClaim:
+          claimName: {{ if .Values.accountsPersistence.existingClaim }}
+            {{ .Values.accountsPersistence.existingClaim }}
+          {{- else }}
+            {{ template "solana-daemon.fullname" . }}-accounts
+          {{- end }}
+      {{- else if and .Values.accountsPersistence.enabled .Values.accountsPersistence.hostPath }}
+        hostPath:
+          path: {{ .Values.accountsPersistence.hostPath }}
+          type: DirectoryOrCreate
+      {{- else }}
+        emptyDir: {}
+      {{- end }}
+
+      - name: scripts
+        configMap:
+          name: {{ include "solana-daemon.fullname" . }}-scripts
+          defaultMode: 0777
+
+      - name: identity
+        secret:
+          secretName: {{ include "solana-daemon.fullname" . }}-identity
+          defaultMode: 0400
+
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}

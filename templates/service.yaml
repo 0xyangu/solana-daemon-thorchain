@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "solana-daemon.fullname" . }}
+  labels:
+    {{- include "solana-daemon.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - name: rpc-http
+      port: {{ .Values.service.port.rpc_http }}
+      targetPort: rpc-http
+      protocol: TCP
+
+    {{- if .Values.service.port.rpc_ws }}
+    - name: rpc-ws
+      port: {{ .Values.service.port.rpc_ws }}
+      targetPort: rpc-ws
+      protocol: TCP
+    {{- end }}
+
+    - name: gossip
+      port: {{ .Values.service.port.gossip }}
+      targetPort: gossip
+      protocol: UDP
+
+    # Solana opens additional dynamic ports internally (configured via --dynamic-port-range).
+    # Those are typically not exposed via Service unless required externally.
+  selector:
+    {{- include "solana-daemon.selectorLabels" . | nindent 4 }}

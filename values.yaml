@@ -1,0 +1,148 @@
+replicaCount: 1
+
+fullnameOverride: solana-daemon
+nameOverride: solana-daemon
+
+image:
+  name: anzaxyz/agave
+  tag: v3.0.14
+  hash: ""
+
+imagePullSecrets: []
+
+hostNetwork: true
+
+ingress:
+  enabled: false
+  annotations: {}
+  hosts: []
+  tls: []
+
+service:
+  type: ClusterIP
+  port:
+    gossip: 8001
+    rpc_http: 8899
+
+persistence:
+  enabled: true
+  size: 1000Gi
+  accessMode: ReadWriteOnce
+  storageClass: "storageClass1"    # ledger (/solana)
+
+accountsPersistence:
+  enabled: true
+  size: 1000Gi
+  accessMode: ReadWriteOnce
+  storageClass: "storageClass2"    # accounts (/solana/accounts)
+  existingClaim: ""                # optional
+
+resources:
+  requests:
+    cpu: 64
+    memory: 100Gi
+  limits:
+    cpu: 64
+    memory: 300Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+securityContext:
+  privileged: true
+
+env:
+  - name: SOLANA_MINIMAL_SNAPSHOT_DOWNLOAD_SPEED
+    value: "31457280"   # 30 MiB/s to avoid downloading a too old snapshot
+
+  - name: SOLANA_MAX_SNAPSHOT_ABORT
+    value: "50"
+
+  # RPC + accounts performance
+  - name: SOLANA_RPC_THREADS
+    value: "64"
+
+  # Cluster selection
+  - name: SOLANA_CLUSTER
+    value: mainnet-beta
+
+  # Mainnet genesis pin
+  - name: SOLANA_EXPECTED_GENESIS_HASH
+    value: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+
+  # Bootstrap entrypoints (space-separated)
+  - name: SOLANA_ENTRYPOINTS
+    value: >-
+      entrypoint.mainnet-beta.solana.com:8001
+      entrypoint2.mainnet-beta.solana.com:8001
+      entrypoint3.mainnet-beta.solana.com:8001
+      entrypoint4.mainnet-beta.solana.com:8001
+      entrypoint5.mainnet-beta.solana.com:8001
+
+  # Optional: IDENTITY pubkeys (not vote pubkeys)
+  - name: SOLANA_KNOWN_VALIDATORS
+    value: ""
+      #7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2
+      #GdnSyH3YtwcxFvQrVVJMm1JhTS4QVX7MFsX56uJLUfiZ
+      #DE1bawNcRJB9rVm3buyMVfr8mBEoyyu73NBovf2oXJsJ
+      #CakcnaRDHka2gXyfbEd2d3xsvkJkqsLw2akB3zsN1D2S
+      # these were not working
+
+  # Must stay false unless you intentionally want to restrict bootstrap
+  - name: SOLANA_ONLY_KNOWN_RPC
+    value: "false"
+
+  # ---- Public advertisement (replaces old SOLANA_PUBLIC_IP / --public-ip) ----
+  # Gossip advertised host (public IP)
+  - name: SOLANA_GOSSIP_HOST
+    value: "PUBLIC_IP"
+
+  # RPC advertised address (public IP + rpc port)
+  - name: SOLANA_PUBLIC_RPC_ADDRESS
+    value: "PUBLIC_IP:8899"
+
+  # Optional: only set if you are actually forwarding a TPU port through WG NAT
+  # If you don't forward TPU, leave this unset (recommended).
+  # - name: SOLANA_PUBLIC_TPU_ADDRESS
+  #   value: "ipaddress:8003"
+
+  # RPC-only behavior
+  - name: SOLANA_NO_VOTING
+    value: "true"
+
+  # NOTE:
+  # Keeping private-rpc=true means you may NOT appear as a public RPC in gossip.
+  # If your goal is public discoverability, set this to "false" after basic sync works.
+  - name: SOLANA_PRIVATE_RPC
+    value: "false"
+
+  - name: SOLANA_FULL_RPC_API
+    value: "true"
+
+  - name: SOLANA_LIMIT_LEDGER_SIZE
+    value: "true"
+
+  # RPC bind/ports
+  - name: SOLANA_RPC_BIND
+    value: "0.0.0.0"
+
+  - name: SOLANA_RPC_PORT
+    value: "8899"
+
+  # Gossip/ports
+  - name: SOLANA_GOSSIP_PORT
+    value: "8001"
+
+  - name: SOLANA_DYNAMIC_PORT_RANGE
+    value: "8000-8025"
+
+  # WAL recovery
+  - name: SOLANA_WAL_RECOVERY_MODE
+    value: "skip_any_corrupted_record"
+
+global:
+  images:
+    busybox:
+      tag: latest
+      hash: ""

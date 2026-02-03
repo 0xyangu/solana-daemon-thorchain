@@ -1,0 +1,7 @@
+apiVersion: v2
+name: solana-daemon
+description: Solana RPC Node daemon component
+type: application
+version: 0.1.0
+
+appVersion: v3.0.14
